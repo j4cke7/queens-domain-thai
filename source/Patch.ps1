@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $maximumAssetBytes = 1073741824
-$Game = @{Title='Queen''s Domain'; Process='QueensDomain'; AppId='1799840'; Build='26663759'; AnyLocation=$true}
+$Game = @{Title='Queen''s Domain'; Process='QueensDomain'; AppId='1799840'; Build='27403092'; AnyLocation=$true}
 # Shared installer steps. The game part sets $Game (Title, Process, AppId, Build, AnyLocation), $GameRoot and $maximumAssetBytes.
 function Assert-Hash($Value) {
     if ($Value -isnot [string] -or $Value -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid SHA-256 format.' }
@@ -244,10 +244,11 @@ function Read-SteamBuild {
 # An earlier release's pak (by SHA-256 and size, ui/shipped_releases.json) counts as this mod's file: Install replaces it,
 # Uninstall removes it; any other file with the pak's name is refused.
 # Each extra file (an IoStore game's empty container beside the pak, a language folder's files) is this mod's only at the
-# SHA-256 and size this package names: Install copies it with the pak, Uninstall removes it and then its folder when empty.
-$Patch = @{Folder='QueensDomain/Content/Paks'; Name='QueensDomain-WindowsNoEditor_th_P.pak'; Sha='de67e9684c95e685d5f0d47c9c0e264ee1e1b8aa4abd79eca1a56d0fec8a0e45'; Size=7225363; Test=$false}
-$Previous = Read-PinnedList '[{"sha256":"5b4e51d43eab423172daf465787a5b31fadb400ec32004593ae8262fc2315d0f","size":7221963},{"sha256":"aa232a12c55dd2eb0f89dcf7636df14e2b693571ac1108f3f2d1b17bc37a044a","size":7221083},{"sha256":"b4db6efaa6e7409be516e166be75ab2bc81ff12f5aca6071d99c75224c08ee8d","size":7225348}]'
-$Original = ConvertTo-Map (ConvertFrom-Json '{"QueensDomain/Content/Paks/QueensDomain-WindowsNoEditor.pak":"f394b1507e52b2d6d749dd742e8f3a30f3bc6c028f93ab9fe16e69f581decc67"}')
+# SHA-256 and size this package names, or at an earlier release's (its `previous`): Install copies it with the pak, replacing an
+# earlier release's file, and Uninstall removes it and then its folder when empty.
+$Patch = @{Folder='QueensDomain/Content/Paks'; Name='QueensDomain-WindowsNoEditor_th_P.pak'; Sha='f4097f87bbd4c2ff56d1acd785817baa951be8829c421cee85aa9a659b943fb2'; Size=7227001; Test=$false}
+$Previous = Read-PinnedList '[{"sha256":"5b4e51d43eab423172daf465787a5b31fadb400ec32004593ae8262fc2315d0f","size":7221963},{"sha256":"aa232a12c55dd2eb0f89dcf7636df14e2b693571ac1108f3f2d1b17bc37a044a","size":7221083},{"sha256":"b4db6efaa6e7409be516e166be75ab2bc81ff12f5aca6071d99c75224c08ee8d","size":7225348},{"sha256":"de67e9684c95e685d5f0d47c9c0e264ee1e1b8aa4abd79eca1a56d0fec8a0e45","size":7225363}]'
+$Original = ConvertTo-Map (ConvertFrom-Json '{"QueensDomain/Content/Paks/QueensDomain-WindowsNoEditor.pak":"2716a0e3c72c9d22727e79eb1dde8f833c240d4ce4bb8485df02a3620c42715a"}')
 $Processes = Read-PinnedList '["QueensDomain", "QueensDomain-Win64-Shipping"]'
 $Extra = Read-PinnedList '[]'
 # A game that keeps its chosen language in a save (package.language_reset in ui/games.json) shows missing strings once this mod's
@@ -309,13 +310,18 @@ try {
         Assert-File (Join-Path $PSScriptRoot $file.member) $file
         $path = Assert-Contained $GameRoot (Join-Path $GameRoot $file.target)
         $there = Test-Path -LiteralPath $path -PathType Leaf
-        $mine = $there -and (Get-Item -LiteralPath $path).Length -eq $file.size -and (Get-Sha $path) -ceq $file.sha256
-        [pscustomobject]@{Path=$path; Source=(Join-Path $PSScriptRoot $file.member); Identity=$file; Present=$there; Ours=$mine}
+        $length = if ($there) { (Get-Item -LiteralPath $path).Length } else { -1 }
+        $hash = if ($there) { Get-Sha $path } else { '' }
+        $mine = $there -and $length -eq $file.size -and $hash -ceq $file.sha256
+        $old = $false
+        if ($there -and !$mine) { foreach ($prior in $file.previous) { if ($prior.size -eq $length -and $prior.sha256 -ceq $hash) { $old = $true } } }
+        [pscustomobject]@{Path=$path; Source=(Join-Path $PSScriptRoot $file.member); Identity=$file; Present=$there; Ours=$mine; Earlier=$old}
     })
-    $foreign = @($extras | Where-Object { $_.Present -and !$_.Ours })
+    $foreign = @($extras | Where-Object { $_.Present -and !$_.Ours -and !$_.Earlier })
     $complete = @($extras | Where-Object { !$_.Ours }).Count -eq 0
+    $older = $earlier -or @($extras | Where-Object { $_.Earlier }).Count
     if ($Action -eq 'Status') {
-        $state = if ($ours -and $complete) { 'installed' } elseif (($present -and !$ours -and !$earlier) -or $foreign.Count) { 'a different file has this name' } elseif ($earlier) { 'an earlier release is installed; Install updates it' } elseif ($ours -or @($extras | Where-Object { $_.Ours }).Count) { 'partly installed; Install completes it' } else { 'not installed' }
+        $state = if ($ours -and $complete) { 'installed' } elseif (($present -and !$ours -and !$earlier) -or $foreign.Count) { 'a different file has this name' } elseif ($older) { 'an earlier release is installed; Install updates it' } elseif ($ours -or @($extras | Where-Object { $_.Ours }).Count) { 'partly installed; Install completes it' } else { 'not installed' }
         Write-Output "$($Game.Title) Thai: $state ($target)"
         exit 0
     }
@@ -334,7 +340,7 @@ try {
         # Every copy is staged and hash-checked before any file takes its name, so a failed copy changes nothing.
         $moves = @()
         if (!$ours) { $moves += [pscustomobject]@{Source=$source; Target=$target; Sha=$Patch.Sha; Replace=$earlier} }
-        foreach ($file in $extras) { if (!$file.Ours) { $moves += [pscustomobject]@{Source=$file.Source; Target=$file.Path; Sha=$file.Identity.sha256; Replace=$false} } }
+        foreach ($file in $extras) { if (!$file.Ours) { $moves += [pscustomobject]@{Source=$file.Source; Target=$file.Path; Sha=$file.Identity.sha256; Replace=$file.Earlier} } }
         try {
             foreach ($move in $moves) {
                 $folder = [IO.Path]::GetDirectoryName($move.Target)
@@ -355,7 +361,7 @@ try {
     } else {
         if ($ours -or $earlier) { Remove-Item -LiteralPath $target -Force }
         foreach ($file in $extras) {
-            if (!$file.Ours) { continue }
+            if (!$file.Ours -and !$file.Earlier) { continue }
             Remove-Item -LiteralPath $file.Path -Force
             $folder = [IO.Path]::GetDirectoryName($file.Path)
             if (!@(Get-ChildItem -Force -LiteralPath $folder).Count) { Remove-Item -LiteralPath $folder -Force }
@@ -365,7 +371,7 @@ try {
         foreach ($rule in $Reset) { Reset-Language $rule }
         $removed = New-Object System.Collections.Generic.List[string]
         if ($ours -or $earlier) { $removed.Add($Patch.Name) }
-        foreach ($file in $extras) { if ($file.Ours) { $removed.Add([IO.Path]::GetFileName($file.Path)) } }
+        foreach ($file in $extras) { if ($file.Ours -or $file.Earlier) { $removed.Add([IO.Path]::GetFileName($file.Path)) } }
         if ($removed.Count) { Write-Output "Removed $($removed -join ', '); the game's own installed files were not touched." }
         else { Write-Output "This mod's files were not in the game folder; nothing was removed." }
     }
